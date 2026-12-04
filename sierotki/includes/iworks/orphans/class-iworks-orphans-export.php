@@ -99,7 +99,20 @@ jQuery(document).ready(function($) {
 	 * @return void Exits the script after sending the file.
 	 */
 	public function send_json() {
-		$add_wordpress_data = 'true' === filter_input( INPUT_POST, 'extra' );
+		/**
+		 * Capability + nonce checks, mirrored from the caller
+		 * (iworks_orphan::send_json()) as defense-in-depth.
+		 *
+		 * @since 3.6.0
+		 */
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$nonce_value = sanitize_text_field( wp_unslash( $_POST['nonce'] ?? '' ) );
+		if ( empty( $nonce_value ) || ! wp_verify_nonce( $nonce_value, 'iworks_orphan_export' ) ) {
+			return;
+		}
+		$add_wordpress_data = 'true' === sanitize_text_field( wp_unslash( $_POST['extra'] ?? '' ) );
 		/**
 		 * data
 		 */
@@ -108,7 +121,7 @@ jQuery(document).ready(function($) {
 				'date'   => gmdate( 'c' ),
 				'plugin' => array(
 					'name'    => 'Orphans',
-					'version' => '3.5.1',
+					'version' => '3.6.0',
 				),
 				'url'    => array(
 					'GitHub'    => 'https://github.com/iworks/sierotki',
@@ -121,13 +134,7 @@ jQuery(document).ready(function($) {
 		/**
 		 * filename
 		 */
-		$filename = sanitize_file_name(
-			sprintf(
-				'%s-%s.json',
-				get_option( 'blogname' ),
-				gmdate( 'c' )
-			)
-		);
+		$filename = $this->build_filename();
 		/**
 		 * export file
 		 */
@@ -143,23 +150,56 @@ jQuery(document).ready(function($) {
 	}
 
 	/**
+	 * Builds a safe download filename for the export file.
+	 *
+	 * Shape: sierotki-{blogname}-{date}-{site-hash}.json
+	 *
+	 * - `sierotki` fixed prefix,
+	 * - lowercased site title (decorative, human-recognizable),
+	 * - ISO date (download timestamp),
+	 * - short HMAC of the site URL — disambiguates sites without
+	 *   leaking the URL itself.
+	 *
+	 * `sanitize_file_name()` runs last and is the security boundary:
+	 * it strips path separators, quotes, and control characters, so
+	 * the result is safe to embed in the `Content-Disposition` header.
+	 *
+	 * @since 3.5.2
+	 *
+	 * @return string Sanitized filename.
+	 */
+	public function build_filename() {
+		return sanitize_file_name(
+			sprintf(
+				'sierotki-%s-%s-%s.json',
+				// Core's sanitize_file_name() does not remove control
+				// characters; strip them here so nothing beyond the
+				// conservative header-safe set can survive.
+				preg_replace( '/[\x00-\x1f\x7f]/', '', mb_strtolower( get_option( 'blogname' ) ) ),
+				gmdate( 'c' ),
+				substr( wp_hash( home_url() ), 0, 8 )
+			)
+		);
+	}
+
+	/**
 	 * Apply a filter with its new namespaced name and a deprecated fallback.
 	 *
 	 * @since 3.4.5
 	 *
-	 * @param string $old   Legacy filter name (deprecated since 3.6.0).
+	 * @param string $old   Legacy filter name (deprecated since 3.7.0).
 	 * @param string $new   New filter name (iworks/orphans/... schema).
 	 * @param mixed  $value Filtered value.
 	 * @param mixed  ...$args Additional filter arguments.
 	 * @return mixed Filtered value.
 	 */
 	private function apply_legacy_filter( $old, $new, $value, ...$args ) {
-		$value = apply_filters( $new, $value, ...$args );
+		$value = apply_filters( $new, $value, ...$args ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- $new is always an iworks/orphans/* name passed by call sites.
 		if ( has_filter( $old ) ) {
 			$value = apply_filters_deprecated(
 				$old,
 				array_merge( array( $value ), $args ),
-				'3.6.0',
+				'3.7.0',
 				$new
 			);
 		}

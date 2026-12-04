@@ -3,7 +3,7 @@
  * Plugin Name:       Orphans
  * Plugin URI:        https://github.com/iworks/sierotki
  * Description:       Supports the grammar rule for orphan words at the end of a line.
- * Version:           3.5.1
+ * Version:           3.6.0
  * Author:            Marcin Pietrzak
  * Author URI:        http://iworks.pl/
  * License:           GPL-3.0+
@@ -36,7 +36,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 defined( 'ABSPATH' ) || exit;
 
 // Define plugin constants
-define( 'IWORKS_ORPHANS_VERSION', '3.5.1' );
+define( 'IWORKS_ORPHANS_VERSION', '3.6.0' );
 define( 'IWORKS_ORPHANS_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'IWORKS_ORPHANS_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 
@@ -85,6 +85,17 @@ function get_orphan_options() {
 	}
 	$iworks_orphan_options->options_init();
 	return $iworks_orphan_options;
+}
+
+/**
+ * Prefixed alias of get_orphan_options().
+ *
+ * @since 3.6.0
+ *
+ * @return iworks_options Initialized instance of the iWorks options class.
+ */
+function iworks_orphans_get_options() {
+	return get_orphan_options();
 }
 
 /**

@@ -3,8 +3,8 @@ Contributors: iworks
 Donate link: https://ko-fi.com/iworks?utm_source=sierotki&utm_medium=readme-donate
 Tags: czech, grammar, orphan, polish, typography
 Requires at least: 6.0
-Tested up to: 7.1
-Stable tag: 3.5.1
+Tested up to: 7.2
+Stable tag: 3.6.0
 Requires PHP: 8.0
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
@@ -21,9 +21,11 @@ An *orphan* in typography is a short word (often a single character) left isolat
 = Key Features =
 - **Automatic Orphan Fixing:** Scans your content and replaces spaces after short words (orphans) with non-breaking spaces, preventing them from being separated by line breaks.
 - **Customizable:** Easily modify which words are treated as orphans using filters, or provide your own list of orphan terms.
+- **Class-Based Exclusion:** Add the `skip-orphans-check` CSS class (or your own via a filter) to any element to leave its content untouched.
 - **Non-Destructive:** The plugin does not alter your original content in the database; changes are applied only when content is displayed.
 - **Builder and Plugin Integration:** Seamless compatibility with popular page builders like Bricks, Divi, Muffin (beTheme), WPBakery, and Advanced Custom Fields.
 - **Flexible Usage:** Apply orphan fixes to custom fields or any string using provided filters.
+- **Site Health Check:** Warns in Site Health when the plugin is active but its language configuration means it does nothing on your site, and shows the plugin's full language and replacement configuration in the Site Health Info tab.
 
 = How It Works =
 Once activated, Orphans automatically processes your posts, pages, and other content post types, fixing orphaned words on the fly. You can customize its behavior through the settings panel found under Appearance > Orphans, or extend functionality with WordPress filters for advanced use cases.
@@ -84,6 +86,10 @@ Plugin works when viewing the content and does not modify your content.
 
 Apply the `orphan_replace` filter to the field value — see the developer documentation ([README.md](https://github.com/iworks/sierotki#using-the-plugin-in-code)) for examples.
 
+= How to exclude a specific element from replacement? =
+
+Add the CSS class `skip-orphans-check` to the element (in a block, builder, or template) — the plugin will not replace spaces inside it or its descendants. More class names can be set in the "Excluded CSS Classes" field on the settings page (Appearance → Orphans), or with the `iworks/orphans/skip-classes` filter — see the developer documentation ([README.md](https://github.com/iworks/sierotki#using-the-plugin-in-code)).
+
 = I have a problem with the plugin, or I want to suggest a feature. Where can I do this? =
 
 You can do it on [Support Threads](https://wordpress.org/support/plugin/sierotki/#new-topic-0), but please add your ticket to [Github Issues](https://github.com/iworks/sierotki/issues).
@@ -99,12 +105,23 @@ You can do it on [Support Threads](https://wordpress.org/support/plugin/sierotki
 
 Older changelog entries (3.2.x and below) live in [CHANGELOG.md](https://github.com/iworks/sierotki/blob/master/CHANGELOG.md).
 
+= 3.6.0 - 2026-12-03 =
+* Fixed the protected-tags depth tracker for rawtext elements - adding a rawtext tag (`textarea`, `title`, `xmp`, `noembed`, `noframes`, `plaintext`) to the `iworks/orphans/protected-tags` filter left the tag depth stuck, silently disabling orphan replacement for the rest of the document. Rawtext elements are now excluded from depth tracking, as the HTML API parses them as a single atomic token.
+* The settings-export file is now prefixed with `sierotki-`, and the lowercased site name plus a short site-identifier hash in the filename are fully sanitized.
+* Hardened the GitHub update check by switching to `wp_safe_remote_get()`.
+* New `iworks/orphans/skip-classes` filter (issue #18) - elements carrying one of the listed CSS classes (and their descendants) are excluded from replacement. The class `skip-orphans-check` works out of the box, so you can exclude any block or builder element without code. Additional class names can also be set in the "Excluded CSS Classes" field on the settings page.
+* Site Health integration: a new status test warns when the plugin is active but does nothing for the current site language (and the "Ignore Language" option is off, or the language file is missing), with a direct link to the settings page. A new "Orphans" section in Site Health's Info tab shows the locale, language handling, resolved term file, loaded orphan terms, replacement targets and excluded CSS classes.
+* Security hardening: configuration import and export now verify the capability and nonce locally in the import/export classes (defense-in-depth on top of the existing checks), and all request input is sanitized with `sanitize_text_field( wp_unslash() )` instead of `filter_input()`.
+* Remaining legacy `orphan_*` filter names migrated to the namespaced schema: `iworks/orphans/skip-replacement`, `-allowed-filters`, `-replace-gettext`, `-replace-acf`, `-get-post-types` and `-options-cached` - old names still work as deprecated (3.7.0) fallbacks.
+* New prefixed function aliases `iworks_orphans_get_options()` and `iworks_orphans_options()`; the legacy `get_orphan_options()` / `orphans_indicator_options()` names keep working.
+* Updated the bundled iWorks libraries: rate module 2.3.3 (security improvements, anniversary message no longer shows too early) and options module (cleanup).
+
 = 3.5.1 - 2026-11-12 =
 * Fixed broken Divi parent modules with child shortcodes - content containing raw shortcode syntax is now skipped entirely, because the HTML parser re-encoded its quotes into `&quot;` entities, which broke attributes downstream (titles cut to the first word, image URLs wrapped in quotes, "An error occurred" in the Visual Builder). Child modules are still processed when their rendered content passes through later filters.
 * Reduced the plugin activation/deactivation database updates from nine separate queries to a single one, and fixed non-prefixed global variable names flagged by Plugin Check.
 
 = 3.5.0 - 2026-11-11 =
-* Fixed Stored Cross-Site Scripting (XSS) via the comment parameter - the bundled `simple_html_dom` library re-serialized comment markup at render time, which allowed an unauthenticated attacker to mutate safe stored markup and inject event-handler attributes. The plugin now parses HTML with the WordPress HTML API (`WP_HTML_Tag_Processor`) and rewrites text nodes only - markup and attributes are passed through untouched. Props for [peppa (Patchstack)](https://patchstack.com/database/researchers/cc9ab6a7-e6d0-4f31-81f1-e77bf44609c8).
+* Fixed Stored Cross-Site Scripting (XSS) via the comment parameter - the bundled `simple_html_dom` library re-serialized comment markup at render time, which allowed an unauthenticated attacker to mutate safe stored markup and inject event-handler attributes. The plugin now parses HTML with the WordPress HTML API (`WP_HTML_Tag_Processor`) and rewrites text nodes only - markup and attributes are passed through untouched. [CVE-2026-125791](https://www.cve.org/CVERecord?id=CVE-2026-125791). Props for [peppa](https://patchstack.com/database/researchers/cc9ab6a7-e6d0-4f31-81f1-e77bf44609c8).
 * Removed the bundled `simple_html_dom` library - HTML is now handled by the core WordPress HTML API, which also reduces the plugin size by about 100 kB.
 * Content inside protected tags (`pre`, `code`, `script`, `style`, `iframe`, `svg`) is now skipped natively during parsing instead of being swapped with placeholders - the previous salted-placeholder mechanism from 3.4.6 is no longer needed and has been removed.
 * The non-breaking space is now inserted as a real U+00A0 character instead of the `&nbsp;` HTML entity, so it is no longer displayed as literal text.

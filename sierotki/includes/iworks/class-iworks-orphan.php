@@ -55,7 +55,7 @@ class iworks_orphan {
 	 *
 	 * @since 3.0.0
 	 */
-	private $version = '3.5.1';
+	private $version = '3.6.0';
 
 	/**
 	 * tags to avoid replacement
@@ -72,6 +72,39 @@ class iworks_orphan {
 		'svg',
 		'script',
 		'style',
+	);
+
+	/**
+	 * CSS class names that disable replacement inside matching elements
+	 * (including descendants). Configured through the
+	 * `iworks/orphans/skip-classes` filter. Ships with one default class
+	 * so users can exclude elements without writing code.
+	 *
+	 * @since 3.6.0
+	 */
+	private $skip_classes = array(
+		'skip-orphans-check',
+	);
+
+	/**
+	 * HTML rawtext/escapable-rawtext elements: the HTML API parses them
+	 * as a single atomic token (contents included, no closer token), so
+	 * they must never take part in depth tracking. Keeps working when a
+	 * rawtext element is added to $protected_tags via the
+	 * `iworks/orphans/protected-tags` filter.
+	 *
+	 * @since 3.5.2
+	 */
+	private $rawtext_tags = array(
+		'script',
+		'style',
+		'iframe',
+		'textarea',
+		'title',
+		'xmp',
+		'noembed',
+		'noframes',
+		'plaintext',
 	);
 
 	/**
@@ -164,6 +197,16 @@ class iworks_orphan {
 			include_once $filename;
 			new iworks_orphans_github();
 		}
+		/**
+		 * load Site Health class
+		 *
+		 * @since 3.6.0
+		 */
+		$filename = __DIR__ . '/orphans/class-iworks-orphans-site-health.php';
+		if ( is_file( $filename ) ) {
+			include_once $filename;
+			new iworks_sierotki_site_health( $this );
+		}
 	}
 
 	/**
@@ -175,7 +218,7 @@ class iworks_orphan {
 		 *
 		 * @since 2.7.7
 		 */
-		if ( apply_filters( 'orphan_skip_replacement', false ) ) {
+		if ( $this->apply_legacy_filter( 'orphan_skip_replacement', 'iworks/orphans/skip-replacement', false ) ) {
 			return $content;
 		}
 		/**
@@ -247,7 +290,7 @@ class iworks_orphan {
 			/**
 			 * apply other rules only for Polish language
 			 */
-			$locale = apply_filters( 'wpml_current_language', get_locale() );
+			$locale = apply_filters( 'wpml_current_language', get_locale() ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML's own filter, applied to integrate with its language detection.
 			/**
 			 * polylang integration
 			 *
@@ -269,6 +312,48 @@ class iworks_orphan {
 		 * finally just replace!
 		 */
 		return $this->unconditional_replacement( $content );
+	}
+
+	/**
+	 * Returns the sanitized list of skip classes.
+	 *
+	 * Normalizes to lowercase strings and drops garbage so a malformed
+	 * filter return can only ever shrink the skip list, never corrupt
+	 * the replacement.
+	 *
+	 * @since 3.6.0
+	 *
+	 * @return array Lowercase CSS class names.
+	 */
+	public function get_skip_classes() {
+		$classes = array();
+		/**
+		 * Setting from the "Excluded CSS Classes" configuration field
+		 * (comma separated), added in 3.6.0.
+		 */
+		$setting = $this->settings['skip_classes'] ?? '';
+		if ( is_string( $setting ) && '' !== $setting ) {
+			$classes = array_merge( $classes, explode( ',', $setting ) );
+		}
+		/**
+		 * Classes from the `iworks/orphans/skip-classes` filter,
+		 * including the built-in default `skip-orphans-check`.
+		 */
+		if ( is_array( $this->skip_classes ) ) {
+			$classes = array_merge( $classes, $this->skip_classes );
+		}
+		$normalized = array();
+		foreach ( $classes as $class_name ) {
+			if ( ! is_string( $class_name ) ) {
+				continue;
+			}
+			$class_name = strtolower( trim( $class_name ) );
+			if ( '' === $class_name || preg_match( '/[\s"\'<>\/]/', $class_name ) ) {
+				continue;
+			}
+			$normalized[] = $class_name;
+		}
+		return array_values( array_unique( $normalized ) );
 	}
 
 	/**
@@ -394,23 +479,6 @@ class iworks_orphan {
 		$re      = '/(' . $this->nbsp_placeholder . ')([aiouwz]) +/i';
 		$content = preg_replace( $re, '$1$2' . $this->nbsp_placeholder, $content );
 		/**
-		 * bring back styles & scripts
-		 */
-		if ( ! empty( $exceptions ) && is_array( $exceptions ) ) {
-			foreach ( $exceptions as $key => $one ) {
-				$re      = sprintf( '/%s/', $key );
-				$content = preg_replace( $re, $one, $content );
-			}
-		}
-		/**
-		 * revert replaced attributes
-		 */
-		if ( ! empty( $attributes ) ) {
-			foreach ( $attributes as $to_change => $part ) {
-				$content = str_replace( $part, $to_change, $content );
-			}
-		}
-		/**
 		 * year short version
 		 *
 		 * @since 3.0.4
@@ -474,20 +542,52 @@ class iworks_orphan {
 		}
 		/**
 		 * parse; rewrite text nodes only, skipping anything inside the
-		 * protected tags
+		 * protected tags or inside elements carrying a skip class
+		 *
+		 * @since 3.6.0 - also skips elements matching the
+		 * `iworks/orphans/skip-classes` filter (issue #18)
 		 */
 		$processor = new WP_HTML_Tag_Processor( $content );
 		$depth     = 0;
+		/**
+		 * Stack of open elements whose class matched the skip list.
+		 * Stores the tag names of skipped openers so the matching
+		 * closer can pop the right entry.
+		 *
+		 * @since 3.6.0
+		 */
+		$skip_stack = array();
+		/**
+		 * Load skip classes once per call.
+		 *
+		 * @since 3.6.0
+		 */
+		$skip_classes = $this->get_skip_classes();
 		while ( $processor->next_token() ) {
 			$tag = $processor->get_tag();
 			if ( null !== $tag ) {
 				$tag = strtolower( $tag );
+				if ( ! empty( $skip_classes ) && ! $processor->is_tag_closer() ) {
+					foreach ( $processor->class_list() as $class_name ) {
+						if ( in_array( strtolower( $class_name ), $skip_classes, true ) ) {
+							$skip_stack[] = $tag;
+							break;
+						}
+					}
+				} elseif ( ! empty( $skip_classes ) && $processor->is_tag_closer() && ! empty( $skip_stack ) && end( $skip_stack ) === $tag ) {
+					array_pop( $skip_stack );
+				}
 				if ( in_array( $tag, $this->protected_tags, true ) ) {
-					if ( in_array( $tag, array( 'script', 'style', 'iframe' ), true ) ) {
+					if ( in_array( $tag, $this->rawtext_tags, true ) ) {
 						/**
-						 * Rawtext elements arrive as a single atomic token
-						 * (contents included, no closer) - nothing to do,
-						 * their contents are never replaced.
+						 * Rawtext elements (script, style, iframe, textarea,
+						 * title, xmp) arrive as a single atomic token
+						 * (contents included, no closer token) - nothing to
+						 * do, their contents are never replaced. Tracking
+						 * depth for them would leave it stuck and disable
+						 * replacement for the rest of the document.
+						 *
+						 * @since 3.5.2
 						 */
 						continue;
 					}
@@ -499,7 +599,7 @@ class iworks_orphan {
 				}
 				continue;
 			}
-			if ( $depth > 0 ) {
+			if ( $depth > 0 || ! empty( $skip_stack ) ) {
 				continue;
 			}
 			if ( '#text' !== $processor->get_token_name() ) {
@@ -520,6 +620,9 @@ class iworks_orphan {
 	public function admin_init() {
 		add_filter( 'plugin_action_links_' . $this->plugin_file, array( $this, 'add_settings_link' ) );
 	}
+
+	/**
+
 
 	/**
 	 * Initialize, but not for admin
@@ -563,8 +666,9 @@ class iworks_orphan {
 		 *      @type integer priority Filter priority.
 		 *      @type integer accepted_args Filter number of accepted args.
 		 */
-		$allowed_filters = apply_filters(
+		$allowed_filters = $this->apply_legacy_filter(
 			'orphan_allowed_filters',
+			'iworks/orphans/allowed-filters',
 			array(
 				'the_title'                  => array(
 					'priority'      => PHP_INT_MAX,
@@ -679,6 +783,29 @@ class iworks_orphan {
 			$this->protected_tags
 		);
 		/**
+		 * Filter CSS classes that disable replacement.
+		 *
+		 * Allows excluding specific elements (by their `class`
+		 * attribute) from orphan replacement. Every element carrying
+		 * one of the returned class names - and all of its
+		 * descendants - keeps its original spacing.
+		 *
+		 * @since 3.6.0
+		 *
+		 * @param array $args {
+		 *      Array of CSS class names, case-insensitive.
+		 *
+		 *      @type string CSS class name.
+		 * }
+		 *
+		 * @link https://github.com/iworks/sierotki/issues/18
+		 */
+		$this->skip_classes = $this->apply_legacy_filter(
+			'',
+			'iworks/orphans/skip-classes',
+			$this->skip_classes
+		);
+		/**
 		 * Integrations: Muffin builder
 		 *
 		 * @since 3.1.3
@@ -762,6 +889,43 @@ class iworks_orphan {
 	 */
 	public function is_on( $key ) {
 		return isset( $this->settings[ $key ] ) && 1 === intval( $this->settings[ $key ] );
+	}
+
+	/**
+	 * Returns the options object, initializing it when needed.
+	 *
+	 * @since 3.6.0
+	 *
+	 * @return iworks_options Options object.
+	 */
+	public function get_options() {
+		$this->check_option_object();
+		return $this->options;
+	}
+
+	/**
+	 * Returns the current settings array.
+	 *
+	 * @since 3.6.0
+	 *
+	 * @return array Settings.
+	 */
+	public function get_settings() {
+		return $this->settings;
+	}
+
+	/**
+	 * Loads all settings from the options object into the engine.
+	 *
+	 * The replacement engine normally populates settings during `init()`,
+	 * which bails early in the admin area — Site Health needs them loaded
+	 * on demand.
+	 *
+	 * @since 3.6.0
+	 */
+	public function load_settings() {
+		$this->check_option_object();
+		$this->settings = $this->options->get_all_options();
 	}
 
 	/**
@@ -1066,7 +1230,7 @@ class iworks_orphan {
 		 * @param string $text
 		 * @param string $domain Translation domain.
 		 */
-		if ( apply_filters( 'orphan_replace_gettext', true, $translation, $text, $domain ) ) {
+		if ( $this->apply_legacy_filter( 'orphan_replace_gettext', 'iworks/orphans/replace-gettext', true, $translation, $text, $domain ) ) {
 			return $this->unconditional_replacement( $translation );
 		}
 		return $translation;
@@ -1094,7 +1258,7 @@ class iworks_orphan {
 		 * @param $post_id (int|string) The post ID where the value is saved.
 		 * @param $field (array) The field array containing all settings.
 		 */
-		if ( apply_filters( 'orphan_replace_acf', true, $value, $post_id, $field ) ) {
+		if ( $this->apply_legacy_filter( 'orphan_replace_acf', 'iworks/orphans/replace-acf', true, $value, $post_id, $field ) ) {
 			return $this->unconditional_replacement( $value );
 		}
 		return $value;
@@ -1199,11 +1363,8 @@ class iworks_orphan {
 		if ( ! $this->is_user_allowed() ) {
 			return;
 		}
-		$nonce_value = filter_input( INPUT_POST, 'nonce' );
-		if ( empty( $nonce_value ) ) {
-			return;
-		}
-		if ( ! wp_verify_nonce( $nonce_value, 'iworks_orphan_export' ) ) {
+		$nonce_value = sanitize_text_field( wp_unslash( $_POST['nonce'] ?? '' ) );
+		if ( empty( $nonce_value ) || ! wp_verify_nonce( $nonce_value, 'iworks_orphan_export' ) ) {
 			return;
 		}
 		$this->load_classes();
@@ -1220,11 +1381,8 @@ class iworks_orphan {
 		if ( ! $this->is_user_allowed() ) {
 			return;
 		}
-		$nonce_value = filter_input( INPUT_POST, 'nonce' );
-		if ( empty( $nonce_value ) ) {
-			return;
-		}
-		if ( ! wp_verify_nonce( $nonce_value, 'iworks_orphan_import' ) ) {
+		$nonce_value = sanitize_text_field( wp_unslash( $_POST['nonce'] ?? '' ) );
+		if ( empty( $nonce_value ) || ! wp_verify_nonce( $nonce_value, 'iworks_orphan_import' ) ) {
 			return;
 		}
 		$this->load_classes();
@@ -1240,20 +1398,20 @@ class iworks_orphan {
 	 *
 	 * @since 3.4.5
 	 *
-	 * @param string|array $old  Legacy filter name(s), deprecated since 3.6.0.
+	 * @param string|array $old  Legacy filter name(s), deprecated since 3.7.0.
 	 * @param string       $new  New filter name (iworks/orphans/... schema).
 	 * @param mixed        $value Filtered value.
 	 * @param mixed        ...$args Additional filter arguments.
 	 * @return mixed Filtered value.
 	 */
-	private function apply_legacy_filter( $old, $new, $value, ...$args ) {
-		$value = apply_filters( $new, $value, ...$args );
+	public function apply_legacy_filter( $old, $new, $value, ...$args ) {
+		$value = apply_filters( $new, $value, ...$args ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- $new is always an iworks/orphans/* name passed by call sites.
 		foreach ( ( array ) $old as $legacy ) {
 			if ( has_filter( $legacy ) ) {
 				$value = apply_filters_deprecated(
 					$legacy,
 					array_merge( array( $value ), $args ),
-					'3.6.0',
+					'3.7.0',
 					$new
 				);
 			}
@@ -1274,7 +1432,7 @@ class iworks_orphan {
 	private function is_user_allowed() {
 		$capability = apply_filters( 'iworks/orphans/capability', 'manage_options' );
 		/**
-		 * Legacy filter, renamed in 3.4.5 - deprecated since 3.6.0.
+		 * Legacy filter, renamed in 3.4.5 - deprecated since 3.7.0.
 		 * Applied only when in use, to avoid deprecation notice spam.
 		 *
 		 * @since 3.4.5
@@ -1283,7 +1441,7 @@ class iworks_orphan {
 			$capability = apply_filters_deprecated(
 				'iworks_orphans_capability',
 				array( $capability ),
-				'3.6.0',
+				'3.7.0',
 				'iworks/orphans/capability'
 			);
 		}
